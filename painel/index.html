@@ -732,16 +732,21 @@ const MODS_PF=['Pregão - Eletrônico','Concorrência - Eletrônica','Dispensa',
 window.__TG=window.__TG||{perfil:null,aba:'alta',busca:'',pag:0,ord:'nota'};
 async function apiPerfil(body){const {data:{session}}=await sb.auth.getSession();const r=await fetch('/api/perfil',{method:'POST',headers:{authorization:'Bearer '+session.access_token,'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({erro:'HTTP '+r.status}));return j;}
 function funilTxtPf(p){const f=p.funil||{};return `Última triagem ${p.triado_em?'há '+agoSB(p.triado_em):''}: <b>${nBR(f.alta)}</b> em Alta · <b>${nBR(f.revisao)}</b> em Revisão · ${nBR(f.regra)} cortados por regra · ${nBR(f.baixa)} pouco parecidos (de ${nBR(f.com_vetor)} editais abertos avaliados).`;}
-async function salvarPerfil(id){const c=$('#p'+id);const fb=$('#fb'+id);const arr=v=>v.split(',').map(s=>s.trim()).filter(Boolean),num=v=>v===''?null:Number(v);const g=k=>c.querySelector(`[data-k=${k}]`);
- const v={nome:g('nome').value.trim()||'Perfil',ativo:g('ativo').checked,prompt:g('prompt').value.trim()||null,palavras_incluir:arr(g('palavras_incluir').value),palavras_excluir:arr(g('palavras_excluir').value),ufs:arr(g('ufs').value.toUpperCase()),modalidades:[...c.querySelectorAll('[data-mod]')].filter(x=>x.checked).map(x=>x.dataset.mod),valor_min:num(g('valor_min').value),valor_max:num(g('valor_max').value),dias_min_abertura:Number(g('dias_min_abertura').value||0),nota_alta:Number(g('nota_alta').value||70),nota_revisao:Number(g('nota_revisao').value||45),comissao_pct:Number(g('comissao_pct').value||1)};
+async function salvarPerfil(id){const c=$('#p'+id);const fb=$('#fb'+id);const arr=v=>v.split(',').map(s=>s.trim()).filter(Boolean),num=v=>v===''?null:Number(v);const g0=k=>c.querySelector(`[data-k=${k}]`),g=k=>g0(k)||{value:'',checked:false};
+ try{
+ const v={nome:g('nome').value.trim()||'Perfil',ativo:g('ativo').checked,prompt:g('prompt').value.trim()||null,palavras_incluir:arr(g('palavras_incluir').value),palavras_excluir:arr(g('palavras_excluir').value),ufs:arr(g('ufs').value.toUpperCase()),modalidades:[...c.querySelectorAll('[data-mod]')].filter(x=>x.checked).map(x=>x.dataset.mod),valor_min:num(g('valor_min').value),valor_max:num(g('valor_max').value),dias_min_abertura:Number(g('dias_min_abertura').value||0),nota_alta:Number(g('nota_alta').value||70),nota_revisao:Number(g('nota_revisao').value||45)};
+ // comissão era do modo consultoria: o campo saiu da tela e só é enviado se existir
+ if(g0('comissao_pct'))v.comissao_pct=Number(g0('comissao_pct').value||1);
  if(v.nota_revisao>v.nota_alta)return alert('A nota de Revisão não pode ser maior que a de Alta.');
  const fr={set innerHTML(v){$('#fr'+id).innerHTML=v;if(fb)fb.innerHTML=v;},set textContent(v){this.innerHTML=esc(v);}};fr.innerHTML='Salvando…';if(fb)fb.scrollIntoView({block:'center',behavior:'smooth'});
- const {error}=await sb.from('perfis_busca').update(v).eq('id',id);if(error){fr.textContent='Erro: '+error.message;return;}
+ const {data:upd,error}=await sb.from('perfis_busca').update(v).eq('id',id).select('id');if(error){fr.textContent='Erro: '+error.message;return;}
+ if(!upd||!upd.length){fr.textContent='Não foi possível salvar: seu usuário não tem permissão para editar perfis desta organização.';return;}
  if(!v.prompt){fr.innerHTML='Salvo. Escreva a descrição (item 1) para o perfil poder buscar editais.';return;}
  fr.innerHTML='Salvo. Lendo a descrição com IA e avaliando todos os editais abertos… (até 1 minuto)';
  const j=await apiPerfil({acao:'salvar',perfil:id});
  if(j.erro||j.funil?.erro){fr.textContent='Não consegui testar: '+(j.erro||j.funil.erro);return;}
- fr.innerHTML=funilTxtPf({funil:j.funil,triado_em:new Date().toISOString()})+` <a class="l" onclick="window.__TG.perfil='${id}';window.__TG.aba='alta';ir('triagem')">Ver os editais →</a>`;}
+ fr.innerHTML=funilTxtPf({funil:j.funil,triado_em:new Date().toISOString()})+` <a class="l" onclick="window.__TG.perfil='${id}';window.__TG.aba='alta';ir('triagem')">Ver os editais →</a>`;
+ }catch(e){const m='Erro ao salvar o perfil: '+(e&&e.message||e);const fb=$('#fb'+id),fr0=$('#fr'+id);if(fr0)fr0.textContent=m;if(fb)fb.textContent=m;else toast(m);console.error(e);}}
 async function sugerirPf(id){const c=$('#p'+id),t=c.querySelector('[data-k=prompt]').value.trim();if(!t)return alert('Escreva primeiro um rascunho, mesmo curto.');const box=$('#sg'+id);box.innerHTML='<div class="m">Gerando sugestão…</div>';
  const j=await apiPerfil({acao:'sugerir',texto:t});if(j.erro){box.innerHTML=`<div class="m">Erro: ${esc(j.erro)}</div>`;return;}
  window.__sgPf=window.__sgPf||{};window.__sgPf[id]=j.texto;box.innerHTML=`<div class="sug">${AI()}<b>Sugestão</b><div style="margin:6px 0;white-space:pre-wrap">${esc(j.texto)}</div><div style="display:flex;gap:8px"><button class="sm" onclick="$('#p${id}').querySelector('[data-k=prompt]').value=window.__sgPf['${id}'];$('#sg${id}').innerHTML=''">Usar este texto</button><button class="sec sm" onclick="$('#sg${id}').innerHTML=''">Dispensar</button></div></div>`;}
