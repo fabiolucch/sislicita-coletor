@@ -5,6 +5,19 @@ const ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZ
 const MODELOS = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
 const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
+// Gemini 3: pensamento mínimo explícito (o padrão pode mudar entre versões e o pensamento é cobrado como saída)
+const cfgModelo = m => m.startsWith("gemini-3") ? { thinkingConfig: { thinkingLevel: "minimal" } } : {};
+
+// Registra o consumo da chamada em ia_uso (fase "site_<ação>"), para o gasto do site aparecer junto com o da coleta.
+async function registrarUso(env, modelo, j) {
+  const u = env.__uso; if (!u) return;
+  const um = j?.usageMetadata || {};
+  try {
+    await fetch(`${SB}/rest/v1/rpc/registrar_uso_ia`, { method: "POST", headers: { ...u.H, "content-type": "application/json" },
+      body: JSON.stringify({ p_fase: String(u.fase || "").slice(0, 30), p_modelo: modelo, p_in: um.promptTokenCount || 0, p_out: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) }) });
+  } catch { /* registro é melhor esforço */ }
+}
+
 async function gemini(env, prompt, json) {
   for (const m of MODELOS) {
     for (const espera of [0, 4000]) {
@@ -12,12 +25,13 @@ async function gemini(env, prompt, json) {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
         method: "POST",
         headers: { "x-goog-api-key": env.GEMINI_API_KEY, "content-type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.3, ...(json ? { responseMimeType: "application/json" } : {}) } }),
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.3, ...cfgModelo(m), ...(json ? { responseMimeType: "application/json" } : {}) } }),
       });
       if (r.status === 404) break;                    // modelo inexistente: tenta o próximo
       if (r.status === 429 || r.status >= 500) continue;
       if (!r.ok) throw new Error(`Gemini ${r.status}`);
       const j = await r.json();
+      await registrarUso(env, m, j);
       const t = j.candidates?.[0]?.content?.parts?.map(p => p.text).join("") || "";
       if (!json) return t;
       try { return JSON.parse(t); } catch { throw new Error("resposta da IA inválida"); }
@@ -33,12 +47,13 @@ async function geminiPartes(env, partes) {        // mesma escolha de modelo, ma
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
         method: "POST",
         headers: { "x-goog-api-key": env.GEMINI_API_KEY, "content-type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: partes }], generationConfig: { temperature: 0.3, responseMimeType: "application/json" } }),
+        body: JSON.stringify({ contents: [{ parts: partes }], generationConfig: { temperature: 0.3, ...cfgModelo(m), responseMimeType: "application/json" } }),
       });
       if (r.status === 404) break;
       if (r.status === 429 || r.status >= 500) continue;
       if (!r.ok) throw new Error(`Gemini ${r.status}`);
       const j = await r.json();
+      await registrarUso(env, m, j);
       const t = j.candidates?.[0]?.content?.parts?.map(p => p.text).join("") || "";
       try { return JSON.parse(t); } catch { throw new Error("resposta da IA inválida"); }
     }
@@ -373,6 +388,7 @@ export async function onRequestPost({ request, env }) {
   const get = async path => { const r = await fetch(`${SB}/rest/v1/${path}`, { headers: H }); return r.ok ? r.json() : []; };
 
   let b; try { b = await request.json(); } catch { return J({ erro: "JSON inválido" }, 400); }
+  env = { ...env, __uso: { H, fase: b.acao } };          // por requisição: quem chamou e para quê (registro de uso)
   // módulos desligados nesta versão (flags em app_flags): sem operação no servidor
   if (b.acao === "disputa") {
     const on = await fetch(`${SB}/rest/v1/rpc/flag_ativa`, { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ p: "disputa" }) }).then(r => r.ok ? r.json() : false).catch(() => false);

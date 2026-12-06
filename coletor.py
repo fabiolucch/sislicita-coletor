@@ -5,6 +5,7 @@ Variaveis: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (obrigatorias).
 Opcionais: MODALIDADES, WORKERS, ANOS_PCA, MAX_PLANOS, PCA_PAGINA.
 """
 import concurrent.futures as cf
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import sys
 import time
 import unicodedata
+import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 
@@ -289,6 +291,28 @@ def vetorizar(textos, tarefa="RETRIEVAL_DOCUMENT"):
     raise RuntimeError("embedding: limite do Gemini esgotado (429) - continua na proxima execucao")
 
 
+def _hash(t):
+    """Identidade do texto enviado ao Gemini: o mesmo texto gera o mesmo vetor."""
+    return str(uuid.UUID(hashlib.md5(t[:6000].encode("utf-8")).hexdigest()))
+
+
+def _vetores_prontos(hashes):
+    """Vetores ja pagos para textos identicos (PCA e editais repetem muito: ~46% dos itens do PCA)."""
+    if not hashes:
+        return {}
+    try:
+        r = requests.post(f"{SB}/rpc/vetores_prontos", headers=HDR, data=json.dumps({"p_hashes": list(hashes)}), timeout=60)
+        if r.status_code >= 300:
+            print(f"[vetores] reaproveitamento indisponivel ({r.status_code}); seguindo sem ele", flush=True)
+            return {}
+        return {x["h"]: x["emb"] for x in r.json()}
+    except requests.RequestException:
+        return {}
+
+
+VET_REUSO = {"reaproveitados": 0, "novos": 0}
+
+
 def _vetorizar_fonte(rpc, tabela, coluna, rotulo, inicio, total, teto=None, pausa=0.0):
     """Vetoriza o que a RPC listar como pendente, respeitando o orcamento de tempo/quantidade."""
     teto = min(VET_MAX, teto) if teto else VET_MAX
@@ -301,15 +325,26 @@ def _vetorizar_fonte(rpc, tabela, coluna, rotulo, inicio, total, teto=None, paus
             break
         for i in range(0, len(pend), VET_LOTE):
             lote = pend[i:i + VET_LOTE]
-            vs = vetorizar([x["texto"] for x in lote])
-            rows = [{coluna: x["id"], "emb": "[" + ",".join(f"{v:.5f}" for v in vec) + "]"} for x, vec in zip(lote, vs)]
+            for x in lote:
+                x["h"] = _hash(x["texto"])
+            prontos = _vetores_prontos({x["h"] for x in lote})
+            # textos repetidos dentro do lote tambem vao uma vez so ao Gemini
+            faltam = list({x["h"]: x["texto"] for x in lote if x["h"] not in prontos}.items())
+            if faltam:
+                vs = vetorizar([t for _, t in faltam])
+                for (h, _), vec in zip(faltam, vs):
+                    prontos[h] = "[" + ",".join(f"{v:.5f}" for v in vec) + "]"
+            VET_REUSO["novos"] += len(faltam)
+            VET_REUSO["reaproveitados"] += len(lote) - len(faltam)
+            rows = [{coluna: x["id"], "emb": prontos[x["h"]], "h": x["h"]} for x in lote]
             upsert(tabela, rows, coluna)
             total += len(rows)
             if pausa:
                 time.sleep(pausa)      # deixa o disco do banco respirar entre os lotes
             if total >= teto or (time.monotonic() - inicio) / 60 >= VET_MIN:
                 break
-        print(f"[vetores] {total} vetorizados ate agora (ultima fonte: {rotulo})", flush=True)
+        print(f"[vetores] {total} vetorizados ate agora (ultima fonte: {rotulo}; "
+              f"{VET_REUSO['reaproveitados']} reaproveitados, {VET_REUSO['novos']} pagos)", flush=True)
     return total
 
 
@@ -560,11 +595,19 @@ def pca():
             if itens is None:
                 continue  # falhou: fica pendente para a proxima coleta
             apagar("pca_demanda", plano["id"])
-            apagar("pca_itens", plano["id"])
             if demanda:
                 upsert("pca_demanda", demanda, "plano_id,classificacao_codigo,categoria,mes")
+            # atualiza no lugar (o id do item continua o mesmo) e so depois apaga o que saiu do plano:
+            # apagar tudo e regravar trocava os ids e obrigava a pagar de novo vetor e avaliacao por IA
+            marca = datetime.now(timezone.utc).isoformat()
+            for it in itens:
+                it["coletado_em"] = marca
             if itens:
                 total += upsert("pca_itens", itens, "plano_id,sequencial_pca,numero_item")
+            r = requests.delete(f"{SB}/pca_itens", headers=HDR, timeout=120,
+                                params={"plano_id": f"eq.{plano['id']}", "coletado_em": f"lt.{marca}"})
+            if r.status_code >= 300:
+                raise RuntimeError(f"pca_itens: {r.status_code} {r.text[:200]}")
             requests.patch(f"{SB}/pca_planos", params={"id": f"eq.{plano['id']}"}, headers=HDR, timeout=60,
                            data=json.dumps({"itens_coletados_em": datetime.now(timezone.utc).isoformat()}))
     classificar_pca()
@@ -881,10 +924,18 @@ def gravar_uso():
         print(f"[ia] aviso: nao gravei o uso do Gemini: {e}", flush=True)
 
 
+def _config_geracao(modelo):
+    cfg = {"temperature": 0.1, "responseMimeType": "application/json"}
+    if modelo.startswith("gemini-3"):
+        # tarefas de extracao/classificacao: raciocinio extra so encarece a saida (o padrao pode mudar entre versoes)
+        cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
+    return cfg
+
+
 def gemini(prompt, modelo):
     url = f"{GEM}/models/{modelo}:generateContent"
     corpo = {"contents": [{"parts": [{"text": prompt}]}],
-             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+             "generationConfig": _config_geracao(modelo)}
     for espera in (0, 30, 60, 120):
         time.sleep(espera)
         _uso(modelo, "chamadas")
@@ -905,7 +956,8 @@ def gemini(prompt, modelo):
         j = r.json()
         um = j.get("usageMetadata") or {}
         _uso(modelo, "tokens_in", int(um.get("promptTokenCount") or 0))
-        _uso(modelo, "tokens_out", int(um.get("candidatesTokenCount") or 0))
+        # pensamento e cobrado como saida: entra na conta para o registro bater com a fatura
+        _uso(modelo, "tokens_out", int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0))
         try:
             res = json.loads(j["candidates"][0]["content"]["parts"][0]["text"])
         except Exception:
@@ -1462,47 +1514,201 @@ TEXTO:
 """
 
 
+# --- Batch API do Gemini: metade do preco, resposta em minutos ou horas (SLO de 24 h) ---
+DOCS_BATCH = os.getenv("DOCS_BATCH", "1") == "1"
+DOCS_ESPERA = float(os.getenv("DOCS_ESPERA", "25"))   # minutos esperando o lote dentro da propria execucao
+LOTE_CHAVE = "gemini_lotes_docs"                        # lotes enviados e ainda nao lidos (coleta_estado)
+
+
+def lote_enviar(entradas, nome):
+    """entradas: {chave: prompt}. Devolve o nome do lote (batches/...)."""
+    url = f"{GEM}/models/{GMODEL}:batchGenerateContent"
+    reqs = [{"request": {"contents": [{"parts": [{"text": t}]}], "generationConfig": _config_geracao(GMODEL)},
+             "metadata": {"key": str(k)}} for k, t in entradas.items()]
+    corpo = {"batch": {"display_name": nome, "input_config": {"requests": {"requests": reqs}}}}
+    r = requests.post(url, headers={"x-goog-api-key": GKEY, "Content-Type": "application/json"},
+                      data=json.dumps(corpo), timeout=300)
+    if r.status_code >= 300:
+        raise RuntimeError(f"lote {r.status_code}: {r.text[:300]}")
+    j = r.json()
+    nome_lote = j.get("name") or (j.get("metadata") or {}).get("name")
+    if not nome_lote:
+        raise RuntimeError("lote sem nome: " + json.dumps(j)[:300])
+    return nome_lote
+
+
+def _achar(o, campo):
+    """Primeiro valor de 'campo' em qualquer nivel (o formato da resposta do lote varia entre versoes da API)."""
+    if isinstance(o, dict):
+        if campo in o:
+            return o[campo]
+        for v in o.values():
+            x = _achar(v, campo)
+            if x is not None:
+                return x
+    elif isinstance(o, list):
+        for v in o:
+            x = _achar(v, campo)
+            if x is not None:
+                return x
+    return None
+
+
+def lote_ler(nome_lote):
+    """Devolve (estado, {chave: resposta JSON ou None}). estado: 'ok', 'esperando' ou 'perdido'."""
+    r = requests.get(f"{GEM}/{nome_lote}", headers={"x-goog-api-key": GKEY}, timeout=120)
+    if r.status_code == 404:
+        return "perdido", {}
+    if r.status_code >= 300:
+        return "esperando", {}
+    j = r.json()
+    st = str(_achar(j, "state") or "")
+    if st.endswith(("FAILED", "CANCELLED", "EXPIRED")):
+        return "perdido", {}
+    if not st.endswith("SUCCEEDED"):
+        return "esperando", {}
+    lista = _achar(j, "inlinedResponses")
+    if isinstance(lista, dict):
+        lista = lista.get("inlinedResponses")
+    saida = {}
+    for x in lista or []:
+        k = str((x.get("metadata") or {}).get("key"))
+        resp = x.get("response")
+        if not resp:
+            _uso(GMODEL + ":lote", "falhas")
+            saida[k] = None
+            continue
+        _uso(GMODEL + ":lote", "chamadas")
+        um = resp.get("usageMetadata") or {}
+        _uso(GMODEL + ":lote", "tokens_in", int(um.get("promptTokenCount") or 0))
+        _uso(GMODEL + ":lote", "tokens_out", int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0))
+        try:
+            saida[k] = json.loads(resp["candidates"][0]["content"]["parts"][0]["text"])
+            _uso(GMODEL + ":lote", "ok")
+        except Exception:
+            _uso(GMODEL + ":lote", "falhas")
+            saida[k] = None
+    return "ok", saida
+
+
+def _salvar_analise(oid, res, fonte):
+    if isinstance(res, list):
+        res = res[0] if res and isinstance(res[0], dict) else {}
+    res = res or {}
+    try:
+        risco = max(0, min(100, int(float(res.get("risco_geral")))))
+    except (TypeError, ValueError):
+        risco = None
+    if res:
+        upsert("edital_analise", [{"oportunidade_id": oid, "dados": res, "risco": risco,
+                                   "resumo": (res.get("resumo") or "")[:700], "fonte": fonte}], "oportunidade_id")
+    requests.patch(f"{SB}/oportunidades", params={"id": f"eq.{oid}"}, headers=HDR, timeout=60,
+                   data=json.dumps({"analise_em": datetime.now(timezone.utc).isoformat()}))
+    return bool(res)
+
+
+def _lotes_pendentes():
+    try:
+        return json.loads(estado(LOTE_CHAVE) or "[]")
+    except (ValueError, TypeError):
+        return []
+
+
+def _ler_lotes(lotes):
+    """Le os lotes prontos, grava as analises e devolve (feitos, lotes que seguem esperando)."""
+    feitos, seguem = 0, []
+    for lt in lotes:
+        st, res = lote_ler(lt["nome"])
+        if st == "esperando":
+            enviado = datetime.fromisoformat(lt["em"])
+            if datetime.now(timezone.utc) - enviado < timedelta(hours=50):
+                seguem.append(lt)
+                continue
+            st = "perdido"
+        if st == "perdido":
+            print(f"[docs] lote {lt['nome']} perdido; os editais voltam para a fila", flush=True)
+            continue
+        for oid, fonte in lt["itens"].items():
+            # sem resposta para um edital: marca como lido (igual a falha na chamada direta) para nao repetir sem fim
+            feitos += _salvar_analise(int(oid), res.get(str(oid)) or {}, fonte)
+        print(f"[docs] lote {lt['nome']} lido: {len(res)} respostas", flush=True)
+    estado(LOTE_CHAVE, json.dumps(seguem))
+    return feitos, seguem
+
+
+def _entrada_docs(o):
+    texto, arquivo, pags = "", "", 0
+    try:
+        k = chave_pncp(o)
+        if k:
+            texto, arquivo, pags = texto_do_edital(k)
+    except Exception as e:  # noqa: BLE001
+        print(f"[docs] falha ao baixar {o['id']}: {e}", flush=True)
+    fonte = "edital" if len(texto) > 800 else "objeto"
+    if fonte == "edital":
+        upsert("edital_textos", [{"oportunidade_id": o["id"], "arquivo": arquivo, "paginas": pags, "texto": texto}], "oportunidade_id")
+        entrada = recortar(texto)
+    else:
+        entrada = "OBJETO: " + (o.get("objeto") or "")[:2000]
+    return PROMPT_DOC + entrada, fonte
+
+
 def docs():
     if not GKEY:
         raise RuntimeError("GEMINI_API_KEY nao configurada")
-    fila = [o for o in radar_abertos("id,numero_controle_pncp,data_fim_proposta,analise_em,objeto") if not o.get("analise_em")][:MAX_DOCS]
-    print(f"[docs] {len(fila)} editais para analisar", flush=True)
-    feitos = 0
-    for o in fila:
-        texto, arquivo, pags = "", "", 0
+    feitos, lotes = (_ler_lotes(_lotes_pendentes()) if DOCS_BATCH else (0, []))
+    em_lote = {int(i) for lt in lotes for i in lt["itens"]}
+    fila = [o for o in radar_abertos("id,numero_controle_pncp,data_fim_proposta,analise_em,objeto")
+            if not o.get("analise_em") and o["id"] not in em_lote][:MAX_DOCS]
+    print(f"[docs] {len(fila)} editais para analisar ({len(em_lote)} ja em lote aguardando)", flush=True)
+    if not fila:
+        return feitos
+
+    # edital que fecha em menos de 1 dia nao espera o lote: vai na hora (preco cheio)
+    urgente = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    na_hora = [o for o in fila if not DOCS_BATCH or (o.get("data_fim_proposta") or "") < urgente]
+    no_lote = [o for o in fila if o not in na_hora]
+
+    entradas, fontes = {}, {}
+    if no_lote:
+        for o in no_lote:
+            entradas[o["id"]], fontes[str(o["id"])] = _entrada_docs(o)
         try:
-            k = chave_pncp(o)
-            if k:
-                texto, arquivo, pags = texto_do_edital(k)
+            nome = lote_enviar(entradas, f"docs-{datetime.now(timezone.utc):%Y%m%d%H%M}")
+            lt = {"nome": nome, "em": datetime.now(timezone.utc).isoformat(), "itens": fontes}
+            lotes.append(lt)
+            estado(LOTE_CHAVE, json.dumps(lotes))
+            print(f"[docs] {len(entradas)} editais enviados em lote ({nome})", flush=True)
+            # espera um pouco: lotes pequenos costumam ficar prontos em minutos
+            limite = time.monotonic() + DOCS_ESPERA * 60
+            while time.monotonic() < limite:
+                time.sleep(60)
+                r = requests.get(f"{GEM}/{nome}", headers={"x-goog-api-key": GKEY}, timeout=120)
+                st = str(_achar(r.json(), "state") or "") if r.status_code < 300 else ""
+                if st.endswith(("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")):
+                    break
+            f2, lotes = _ler_lotes(lotes)
+            feitos += f2
         except Exception as e:  # noqa: BLE001
-            print(f"[docs] falha ao baixar {o['id']}: {e}", flush=True)
-        fonte = "edital" if len(texto) > 800 else "objeto"
-        if fonte == "edital":
-            upsert("edital_textos", [{"oportunidade_id": o["id"], "arquivo": arquivo, "paginas": pags, "texto": texto}], "oportunidade_id")
-            entrada = recortar(texto)
+            # lote indisponivel: nao perde a rodada, analisa na hora como antes
+            print(f"[docs] lote falhou ({str(e)[:160]}); analisando na hora", flush=True)
+            na_hora += [o for o in no_lote if str(o["id"]) not in {k for lt in lotes for k in lt["itens"]}]
+
+    for o in na_hora:
+        if o["id"] in entradas:          # ja baixado para o lote que falhou
+            prompt, fonte = entradas[o["id"]], fontes[str(o["id"])]
         else:
-            entrada = "OBJETO: " + (o.get("objeto") or "")[:2000]
+            prompt, fonte = _entrada_docs(o)
         try:
-            res = gemini_auto(PROMPT_DOC + entrada)
+            res = gemini_auto(prompt)
         except RuntimeError as e:
             print(f"[docs] IA falhou em {o['id']}: {e}", flush=True)
             res = {}
         if res is None:
             print("[docs] limite de uso atingido; encerrando por hoje", flush=True)
             break
-        if isinstance(res, list):
-            res = res[0] if res and isinstance(res[0], dict) else {}
-        try:
-            risco = max(0, min(100, int(float(res.get("risco_geral")))))
-        except (TypeError, ValueError):
-            risco = None
-        if res:
-            upsert("edital_analise", [{"oportunidade_id": o["id"], "dados": res, "risco": risco,
-                                       "resumo": (res.get("resumo") or "")[:700], "fonte": fonte}], "oportunidade_id")
-            feitos += 1
-        requests.patch(f"{SB}/oportunidades", params={"id": f"eq.{o['id']}"}, headers=HDR, timeout=60,
-                       data=json.dumps({"analise_em": datetime.now(timezone.utc).isoformat()}))
-        print(f"[docs] {feitos}/{len(fila)} (fonte {fonte}, {len(texto)} caracteres, {len(entrada)} enviados)", flush=True)
+        feitos += _salvar_analise(o["id"], res, fonte)
+        print(f"[docs] {feitos} na hora (fonte {fonte})", flush=True)
         ritmo()
     return feitos
 
