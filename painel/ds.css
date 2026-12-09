@@ -365,4 +365,5 @@ details#etrib>summary small{flex-basis:100%;padding-left:18px}
   border:3px solid var(--tx);border-top-color:var(--pri);border-right-color:var(--pri);animation:ia-gira .8s linear infinite;vertical-align:-4px}
 button .ia-spin{width:14px;height:14px;border-width:2px;border-color:currentColor;border-top-color:var(--pri);margin-right:8px;vertical-align:-2px}
 @keyframes ia-gira{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.ia-spin{animation-duration:2.4s}}
+/* com "reduzir movimento" ligado, a regra geral do site para todas as animações; a rodinha é aviso de que o sistema está trabalhando, então continua girando, só mais devagar */
+@media (prefers-reduced-motion:reduce){html body .ia-spin{animation:ia-gira 1.6s linear infinite!important}}
