@@ -104,6 +104,10 @@ const ETAPAS_META={
  resultado:{l:'Resultado',c:'#16a34a',d:'Aguardando ou com resultado da disputa.'},
  descartado:{l:'Descartado',c:'#94a3b8',d:'Parceria não seguiu adiante.'},
 };
+// IA trabalhando: rodinha preta e laranja girando ao lado da frase (ver .ia-spin no ds.css)
+const IA_SPIN='<span class="ia-spin" aria-hidden="true"></span>';
+function iaLoad(t,cls='m'){return `<div class="${cls} ia-load" role="status" aria-live="polite">${IA_SPIN}<span>${t}</span></div>`;}
+function iaBtn(btn,t){btn.disabled=true;btn.innerHTML=`${IA_SPIN}${t}`;}
 function toast(msg,acaoTxt,acaoFn){
  let w=$('.toastw');if(!w){w=document.createElement('div');w.className='toastw';document.body.appendChild(w);}
  const el=document.createElement('div');el.className='toast';
@@ -742,12 +746,12 @@ async function salvarPerfil(id){const c=$('#p'+id);const fb=$('#fb'+id);const ar
  const {data:upd,error}=await sb.from('perfis_busca').update(v).eq('id',id).select('id');if(error){fr.textContent='Erro: '+error.message;return;}
  if(!upd||!upd.length){fr.textContent='Não foi possível salvar: seu usuário não tem permissão para editar perfis desta organização.';return;}
  if(!v.prompt){fr.innerHTML='Salvo. Escreva a descrição (item 1) para o perfil poder buscar editais.';return;}
- fr.innerHTML='Salvo. Lendo a descrição com IA e avaliando todos os editais abertos… (até 1 minuto)';
+ fr.innerHTML=iaLoad('Salvo. Lendo a descrição com IA e avaliando todos os editais abertos… (até 1 minuto)');
  const j=await apiPerfil({acao:'salvar',perfil:id});
  if(j.erro||j.funil?.erro){fr.textContent='Não consegui testar: '+(j.erro||j.funil.erro);return;}
  fr.innerHTML=funilTxtPf({funil:j.funil,triado_em:new Date().toISOString()})+` <a class="l" onclick="window.__TG.perfil='${id}';window.__TG.aba='alta';ir('triagem')">Ver os editais →</a>`;
  }catch(e){const m='Erro ao salvar o perfil: '+(e&&e.message||e);const fb=$('#fb'+id),fr0=$('#fr'+id);if(fr0)fr0.textContent=m;if(fb)fb.textContent=m;else toast(m);console.error(e);}}
-async function sugerirPf(id){const c=$('#p'+id),t=c.querySelector('[data-k=prompt]').value.trim();if(!t)return alert('Escreva primeiro um rascunho, mesmo curto.');const box=$('#sg'+id);box.innerHTML='<div class="m">Gerando sugestão…</div>';
+async function sugerirPf(id){const c=$('#p'+id),t=c.querySelector('[data-k=prompt]').value.trim();if(!t)return alert('Escreva primeiro um rascunho, mesmo curto.');const box=$('#sg'+id);box.innerHTML=iaLoad('Gerando sugestão com IA…');
  const j=await apiPerfil({acao:'sugerir',texto:t});if(j.erro){box.innerHTML=`<div class="m">Erro: ${esc(j.erro)}</div>`;return;}
  window.__sgPf=window.__sgPf||{};window.__sgPf[id]=j.texto;box.innerHTML=`<div class="sug">${AI()}<b>Sugestão</b><div style="margin:6px 0;white-space:pre-wrap">${esc(j.texto)}</div><div style="display:flex;gap:8px"><button class="sm" onclick="$('#p${id}').querySelector('[data-k=prompt]').value=window.__sgPf['${id}'];$('#sg${id}').innerHTML=''">Usar este texto</button><button class="sec sm" onclick="$('#sg${id}').innerHTML=''">Dispensar</button></div></div>`;}
 async function duplicarPerfil(id){const p=(await q(sb.from('perfis_busca').select('nome,categorias,palavras_incluir,palavras_excluir,ufs,modalidades,valor_min,valor_max,dias_min_abertura,fontes,score_minimo,prompt,comissao_pct,nota_alta,nota_revisao,exemplos_pos,exemplos_neg').eq('id',id).single())).data;if(!p)return;
@@ -1001,7 +1005,7 @@ async function iaApi(acao,op,extra={}){if(!pode('ia')&&!['arquivos','baixar'].in
 const NIV={alto:'b',medio:'w',baixo:'ok'},SIT={ok:'ok',vencido:'b',falta:'b',verificar:'w'},VER={apta:'ok',atencao:'w',inapta:'b',indefinido:''};
 const lista=a=>a&&a.length?`<ul>${a.map(x=>`<li>${esc(typeof x==='string'?x:JSON.stringify(x))}</li>`).join('')}</ul>`:'<span class="m">não informado</span>';
 function rChecklist(j){return `<div>${AI('Checklist gerado por IA (Gemini)')}<span class="tag ${VER[j.veredito]||''}">${esc(j.veredito||'indefinido')}</span> ${esc(j.resumo||'')}</div><table style="margin-top:8px">${(j.itens||[]).map(i=>`<tr><td>${esc(i.exigencia)}</td><td><span class="tag ${SIT[i.situacao]||''}">${esc(i.situacao)}</span></td><td class="m">${esc(i.detalhe||'')}</td></tr>`).join('')}</table>${(j.proximos_passos||[]).length?`<h4>Próximos passos</h4>${lista(j.proximos_passos)}`:''}`;}
-async function runIA(btn,acao,op,extra){const out=btn.closest('.det,.card').querySelector('.iaout');out.hidden=false;out.innerHTML='Consultando a IA…';btn.disabled=true;try{const j=await iaApi(acao,op,extra);
+async function runIA(btn,acao,op,extra){const out=btn.closest('.det,.card').querySelector('.iaout');out.hidden=false;out.innerHTML=iaLoad('Consultando a IA…');btn.disabled=true;try{const j=await iaApi(acao,op,extra);
  if(acao==='termos')out.innerHTML=`${AI()}<b>Termos para pesquisar preço:</b> ${(j.termos||[]).map(t=>`<a class="tag" style="cursor:pointer" onclick="irPreco(this.dataset.t)" data-t="${esc(t)}">${esc(t)}</a>`).join(' ')}<div class="m" style="margin-top:6px">${esc(j.observacao||'')}</div>`;
  else if(acao==='risco')out.innerHTML=`${AI()}<span class="tag ${NIV[j.nivel]||''}">risco ${esc(j.nivel||'indefinido')}</span>${lista(j.topicos)}`;
  else if(acao==='abordagem'){window.__msg=(j.assunto?'Assunto: '+j.assunto+'\n\n':'')+(j.mensagem||'');out.innerHTML=`${AI('Mensagem gerada por IA (Gemini). Revise antes de enviar.')}<span class="m">Revise antes de enviar.</span><textarea>${esc(window.__msg)}</textarea><div class="row2"><button class="sm" onclick="navigator.clipboard.writeText(this.closest('.iaout').querySelector('textarea').value);this.textContent='Copiado ✓'">Copiar</button></div>`;}
@@ -1069,7 +1073,7 @@ const _pintarDet=pintarDet;pintarDet=function(d,a){_pintarDet(d,a);arquivosEdita
 
 const AVISO_PNCP='<div style="background:#fee2e2;border:1px solid #dc2626;color:#eea0a0;border-radius:8px;padding:10px 12px;margin:0 0 8px;font-weight:600">❗ O PNCP está fora do ar ou instável agora, por isso o edital não pôde ser lido. Tente de novo em alguns minutos.</div>';
 async function analisarAgora(d,exigir){const c=d.__ctx,b=d.querySelector('.danl'),y=window.scrollY,volta=()=>{window.scrollTo(0,y);setTimeout(()=>window.scrollTo(0,y),150);setTimeout(()=>window.scrollTo(0,y),600);};
- if(b)b.innerHTML='<div class="m">Lendo o edital com a IA… isso leva alguns segundos.</div>';
+ if(b)b.innerHTML=iaLoad('Lendo o edital com a IA… isso leva alguns segundos.');
  try{const j=await iaApi('analisar',c.id,exigir?{exigir_edital:true}:{});pintarDet(d,{dados:j.dados,risco:j.risco,resumo:j.resumo,fonte:j.fonte});if(j.pncp_fora)d.querySelector('.danl')?.insertAdjacentHTML('afterbegin',AVISO_PNCP);else if(j.motivo)d.querySelector('.danl')?.insertAdjacentHTML('afterbegin',`<div class="dwarn" style="margin-bottom:8px">Não consegui ler o arquivo do edital: ${esc(j.motivo)}. A análise abaixo usa só o objeto. Baixe o arquivo pelos botões de documentos.</div>`);}
  catch(e){if(b)b.innerHTML=e.message==='PNCP_FORA'?AVISO_PNCP+`<button class="sec sm" onclick="analisarAgora(this.closest('.det'),true)">Tentar de novo</button>`:`<div class="dwarn">Não deu para analisar agora: ${esc(e.message)} · <a class="l" style="cursor:pointer" onclick="analisarAgora(this.closest('.det'))">tentar de novo</a></div>`;}
  blocosMercado(d);volta();}
@@ -1109,7 +1113,7 @@ async function blocoOrgao(t,op,el){if(!el)return;if(!t||!op?.orgao_nome){el.inne
 
 // Clausulas restritivas + impugnacao
 async function verDirecionamento(bt){const d=bt.closest('.det'),box=bt.closest('.dirc');
- bt.disabled=true;box.innerHTML='<div class="m">Lendo o edital à procura de cláusulas restritivas… isso leva alguns segundos.</div>';
+ bt.disabled=true;box.innerHTML=iaLoad('Lendo o edital à procura de cláusulas restritivas… isso leva alguns segundos.');
  try{const j=await iaApi('direcionamento',d.__ctx.id);d.__dir=j;
   const it=j.itens||[];
   if(j.indisponivel){box.innerHTML=`<div class="m">${esc(j.conclusao||'')}</div><div class="row2"><button class="sm" onclick="verImpugnacao(this)">Ver só o prazo de impugnação</button><button class="gh" onclick="verDirecionamento(this)">Tentar de novo</button></div>`;return;}
@@ -1120,7 +1124,7 @@ async function verDirecionamento(bt){const d=bt.closest('.det'),box=bt.closest('
  }catch(e){box.innerHTML=`<div class="m" style="color:#f09e9e">${esc(e.message)}</div><button class="gh" onclick="verDirecionamento(this)">Tentar de novo</button>`;}}
 
 async function verImpugnacao(bt){const d=bt.closest('.det'),box=bt.closest('.dirc');
- const antes=box.innerHTML;bt.disabled=true;bt.textContent='Redigindo a impugnação…';
+ const antes=box.innerHTML;iaBtn(bt,'Redigindo a impugnação…');
  try{const j=await iaApi('impugnacao',d.__ctx.id,{pontos:(d.__dir?.itens||[]).slice(0,6)});
   const p=j.prazo||{},lim=p.limite?p.limite.split('-').reverse().join('/'):null;
   const st=p.no_prazo===false?['b','prazo encerrado']:p.dias_uteis<=1?['w','último dia útil']:['ok','no prazo'];
@@ -1197,7 +1201,7 @@ function pintarDet(d,a){const c=d.__ctx,x=a?.dados||{},h=x.habilitacao||{},its=c
   ${cond?`<h4>Condições principais</h4><div class="dkv">${cond}</div>`:''}
   ${riscos.length?`<h4>Pontos de atenção</h4><div class="drk">${riscos.map(z=>`<div class="dr ${esc(z.nivel||'medio')}"><b>${esc(z.tema||'Atenção')}</b><span>${esc(z.descricao||'')}</span></div>`).join('')}</div>`:''}
   <div class="dfoot"><a class="l" style="cursor:pointer" onclick="analisarAgora(this.closest('.det'))">analisar de novo</a></div>`
-  :'<div class="m">Lendo o edital com a IA… isso leva alguns segundos.</div>')+`</div>`)
+  :iaLoad('Lendo o edital com a IA… isso leva alguns segundos.'))+`</div>`)
  +pane('exig',(nEx?`<h4>O que o edital exige para habilitar</h4><div class="dex"><div><h5>Jurídica</h5>${lista(exJ)}</div><div><h5>Fiscal, social e trabalhista</h5>${lista(exF)}</div><div><h5>Técnica</h5>${lista(exT)}</div><div><h5>Econômico-financeira</h5>${lista(exE)}</div></div><p class="ev-hint">Na análise de viabilidade, o sistema confere estas exigências com os documentos anexados em Habilitação.</p>`:`<div class="ev-vazio">${a?'A análise não identificou a lista de exigências. Confira os documentos do edital.':'As exigências aparecem aqui quando a análise do edital terminar.'}</div>`)
   +`<h4>Cláusulas que restringem a competição</h4><div class="dirc"><button class="gh" onclick="verDirecionamento(this)">${AI()}Procurar cláusulas restritivas no edital</button><div class="m" style="margin-top:6px">A IA lê o edital e aponta exigências que podem direcionar a disputa, com o dispositivo legal de cada uma.</div></div>`)
  +pane('itens',detItens(its))

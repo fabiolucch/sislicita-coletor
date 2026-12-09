@@ -108,7 +108,7 @@ export async function onRequestPost({ request, env }) {
     const funil = await rpc(auth, "triar_perfil", { p_id: id });
     // exemplo já gravado; se outra triagem do perfil estiver rodando, ele entra na próxima (não é erro para o usuário)
     if (b.acao === "exemplo" && funil?.erro && /em andamento/.test(funil.erro))
-      return J({ ok: true, salvo: true, aviso: "Exemplo salvo. Uma triagem deste perfil já está rodando; recarregue em 1 ou 2 minutos para ver o resultado." });
+      return J({ ok: true, salvo: true, aviso: "Exemplo salvo. Outra triagem deste perfil está rodando; quando ela terminar (1 a 2 min), clique em Refazer triagem para aplicar este ajuste." });
     let funil_pca = null;
     if (!funil?.erro) funil_pca = await rpc(auth, "triar_pca", { p_id: id }).catch(() => null);  // PCA e opcional: so tem nota se ja houver vetores
     if (p.ativo && !funil?.erro) await rpc(auth, "radar_v2", { p_id: id });
