@@ -101,15 +101,14 @@ export async function onRequestPost({ request, env }) {
       const op = Number(b.oportunidade), tipo = b.tipo;
       if (!op || !["pos", "neg", "remover"].includes(tipo)) return J({ erro: "exemplo inválido" }, 400);
       if (tipo !== "remover") await garantirVetorEdital(env, auth, op);
-      const pos = new Set(p.exemplos_pos || []), neg = new Set(p.exemplos_neg || []);
-      pos.delete(op); neg.delete(op);
-      if (tipo === "pos") pos.add(op);
-      if (tipo === "neg") neg.add(op);
-      const r = await sb(auth, `perfis_busca?id=eq.${id}`, { method: "PATCH", body: JSON.stringify({ exemplos_pos: [...pos], exemplos_neg: [...neg] }) });
-      if (!r.ok) throw new Error("gravar exemplo: " + (await r.text()).slice(0, 160));
+      // gravação atômica no banco: cliques seguidos não se sobrescrevem
+      await rpc(auth, "marcar_exemplo", { p_id: id, p_op: op, p_tipo: tipo });
     } else if (b.acao !== "triar") return J({ erro: "ação inválida" }, 400);
 
     const funil = await rpc(auth, "triar_perfil", { p_id: id });
+    // exemplo já gravado; se outra triagem do perfil estiver rodando, ele entra na próxima (não é erro para o usuário)
+    if (b.acao === "exemplo" && funil?.erro && /em andamento/.test(funil.erro))
+      return J({ ok: true, salvo: true, aviso: "Exemplo salvo. Outra triagem deste perfil está rodando; quando ela terminar (1 a 2 min), clique em Refazer triagem para aplicar este ajuste." });
     let funil_pca = null;
     if (!funil?.erro) funil_pca = await rpc(auth, "triar_pca", { p_id: id }).catch(() => null);  // PCA e opcional: so tem nota se ja houver vetores
     if (p.ativo && !funil?.erro) await rpc(auth, "radar_v2", { p_id: id });

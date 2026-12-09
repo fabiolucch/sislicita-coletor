@@ -358,3 +358,11 @@ html body input[type=checkbox],html body input[type=radio]{color-scheme:light;wi
 details#etrib>summary small{flex-basis:100%;padding-left:18px}
 
 .an-brl{display:block;font:500 11.5px/1.3 Inter,system-ui,sans-serif;font-style:normal;color:var(--mut);margin-top:1px}
+
+/* IA trabalhando: rodinha preta e laranja girando ao lado da frase ("Lendo o edital com a IA…") */
+.ia-load{display:flex;align-items:center;gap:10px}
+.ia-spin{display:inline-block;flex:none;width:18px;height:18px;border-radius:50%;box-sizing:border-box;
+  border:3px solid var(--tx);border-top-color:var(--pri);border-right-color:var(--pri);animation:ia-gira .8s linear infinite;vertical-align:-4px}
+button .ia-spin{width:14px;height:14px;border-width:2px;border-color:currentColor;border-top-color:var(--pri);margin-right:8px;vertical-align:-2px}
+@keyframes ia-gira{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.ia-spin{animation-duration:2.4s}}

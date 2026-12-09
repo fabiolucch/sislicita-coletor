@@ -264,7 +264,7 @@ async function lfAtualizar(){
 }
 async function lfSugerir(){
  const t=$('#lfia').value.trim(),box=$('#lfiares');if(t.length<10)return toast('Descreva um pouco mais o que a empresa fornece.');
- box.innerHTML='<div class="vazio">Consultando o catálogo e a IA…</div>';
+ box.innerHTML=iaLoad('Consultando o catálogo e a IA…','vazio');
  try{const tk=(await sb.auth.getSession()).data.session.access_token;
   const r=await fetch('/api/ia',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk},body:JSON.stringify({acao:'sugerir_linhas',texto:t})}).then(x=>x.json());
   if(r.erro)throw new Error(r.erro);
@@ -430,7 +430,7 @@ async function empTribAuto(){
  if(mud&&await empTribSalvar(T)&&$('#etrib'))$('#etrib').outerHTML=empTribCard(pj);
 }
 async function empAnexoIA(btn){
- const pj=window.__EMP.pj;btn.disabled=true;btn.textContent='Consultando a IA…';
+ const pj=window.__EMP.pj;iaBtn(btn,'Consultando a IA…');
  try{const tk=(await sb.auth.getSession()).data.session.access_token;
   const r=await fetch('/api/ia',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk},body:JSON.stringify({acao:'anexo_simples',cnaes:(pj.cnaes||[]).length?pj.cnaes:[{codigo:pj.cnae_principal,principal:true}],descricao:pj.descricao_atividades||''})}).then(x=>x.json());
   if(r.erro)throw new Error(r.erro);
@@ -807,7 +807,7 @@ function anTopoParcial(C){if(!C.u)return;const k=$('#anTopK'),f=$('#anTopF'),h=$
 function anLance(el,v){const A=window.__AN,u=anCalc().u;if(!u)return;
  A.P.lances[u.id]=Object.assign({},A.P.lances[u.id]||{},u.tipo==='desconto'?{desconto:v}:{valor:v});if(!u.unit&&u.tipo!=='desconto')delete A.P.lances[u.id].itens;A.sujo=true;
  const C2=anCalc();anTopoParcial(C2);const o=$('#anOut');if(o&&!o.contains(document.activeElement))o.innerHTML=(AN_OUT[A.aba]||(()=>''))(C2);const o2=$('#anOut2');if(o2)o2.innerHTML=anCaixaOut(C2);const b=$('#anSalvar');if(b){b.className='';b.textContent='Salvar análise';}}
-async function anLerEdital(btn){btn.disabled=true;btn.textContent='Lendo o edital… (pode levar 1 minuto)';
+async function anLerEdital(btn){iaBtn(btn,'Lendo o edital com IA… (pode levar 1 minuto)');
  try{const tk=(await sb.auth.getSession()).data.session.access_token;const r=await fetch('/api/ia',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tk},body:JSON.stringify({acao:'analisar',oportunidade_id:window.__AN.op.id})}).then(x=>x.json());
   if(r.erro)throw new Error(r.erro);toast('Edital lido');V.analise();}catch(e){btn.disabled=false;btn.textContent='Ler o edital com IA';toast(e.message);}}
 function anSel(n,on){anMut(P=>{P.sel=on?[...new Set([...P.sel,n])]:P.sel.filter(x=>x!==n);});anHistorico();}
